@@ -101,38 +101,36 @@ export function stringify(
   // next object handed back is always a property of that value, which makes this the key the
   // ancestor about to be added was reached under.
   let pendingKey = '';
+  let isRoot = true;
 
   return JSON.stringify(
     value,
     function replace(this: any, key: string, rawValue: any) {
       let value = rawValue;
 
-      if (typeof value === 'object' && value !== null) {
-        if (holders.length === 0) {
-          if (tracksSources) {
-            sources[0] = value;
-          }
+      // The first replacer call is the root even when a primitive is replaced with an object.
+      if (isRoot) {
+        isRoot = false;
 
-          keys[0] = key;
-          pendingKey = key;
-
-          if (stable && !Array.isArray(value)) {
-            const sorted = sortKeys(value as object, sortComparator?.(value));
-
-            pendingHolder = sorted;
-            pendingSource = value;
-            value = sorted;
-          }
-
-          // The root's entry in the chain must be whatever `JSON.stringify` actually descends
-          // into, which is the value returned here.
-          const rootValue = replacer ? replacer.call(this, key, value) : value;
-
-          holders[0] = rootValue;
-
-          return rootValue;
+        if (tracksSources) {
+          sources[0] = value;
         }
 
+        keys[0] = key;
+
+        if (stable && typeof value === 'object' && value !== null && !Array.isArray(value)) {
+          value = sortKeys(value as object, sortComparator?.(value));
+        }
+
+        // The root's entry must be what JSON.stringify actually descends into, including replacements.
+        const rootValue = replacer ? replacer.call(this, key, value) : value;
+
+        holders[0] = rootValue;
+
+        return rootValue;
+      }
+
+      if (replacer || (typeof value === 'object' && value !== null)) {
         const thisCutoff = holders.indexOf(this) + 1;
 
         if (thisCutoff === 0) {
@@ -151,8 +149,10 @@ export function stringify(
             sources.length = thisCutoff;
           }
         }
+      }
 
-        const valueCutoff = sources.indexOf(value) + 1;
+      if (typeof value === 'object' && value !== null) {
+        const valueCutoff = getReferenceCutoff(value, sources, replacer ? holders : sources);
 
         if (valueCutoff > 0) {
           const referenceKey = getReferenceKey(keys, valueCutoff);
@@ -162,21 +162,50 @@ export function stringify(
             : '[ref=' + referenceKey + ']';
         }
 
-        pendingKey = key;
-
         if (stable && !Array.isArray(value)) {
-          const sorted = sortKeys(value as object, sortComparator?.(value));
-
-          pendingHolder = sorted;
-          pendingSource = value;
-          value = sorted;
+          value = sortKeys(value as object, sortComparator?.(value));
         }
       }
 
-      return replacer ? replacer.call(this, key, value) : value;
+      const replacedValue = replacer ? replacer.call(this, key, value) : value;
+
+      if (typeof replacedValue === 'object' && replacedValue !== null) {
+        if (replacer && replacedValue !== value) {
+          const valueCutoff = getReferenceCutoff(replacedValue, sources, holders);
+
+          if (valueCutoff > 0) {
+            const referenceKey = getReferenceKey(keys, valueCutoff);
+
+            return circularReplacer
+              ? circularReplacer.call(this, key, replacedValue, referenceKey)
+              : '[ref=' + referenceKey + ']';
+          }
+        }
+
+        pendingKey = key;
+        pendingHolder = replacedValue;
+        pendingSource = rawValue;
+      }
+
+      return replacedValue;
     },
     indent,
   );
+}
+
+/** Find the earliest original or replacement ancestor, whose path identifies a circular value. */
+function getReferenceCutoff(value: any, sources: any[], holders: any[]) {
+  let cutoff = sources.indexOf(value) + 1;
+
+  if (holders !== sources) {
+    const holderCutoff = holders.indexOf(value) + 1;
+
+    if (holderCutoff > 0 && (cutoff === 0 || holderCutoff < cutoff)) {
+      cutoff = holderCutoff;
+    }
+  }
+
+  return cutoff;
 }
 
 /**

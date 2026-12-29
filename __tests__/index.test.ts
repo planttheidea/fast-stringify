@@ -513,3 +513,100 @@ describe('ambiguous reference keys', () => {
     ).toEqual('{"x.y":{"z":{"back":".\\"x.y\\""}}}');
   });
 });
+
+describe.each([false, true])('objects returned by a replacer (stable: %s)', (stable) => {
+  test('should handle a cyclic replacement for the root object', () => {
+    const replacement: any = {};
+    replacement.self = replacement;
+
+    expect(stringify({}, { stable, replacer: (key, value) => (key === '' ? replacement : value) })).toEqual(
+      '{"self":"[ref=.]"}',
+    );
+  });
+
+  test('should handle a cyclic replacement for a primitive root', () => {
+    const replacement: any = {};
+    replacement.self = replacement;
+
+    expect(stringify(1, { stable, replacer: (key, value) => (key === '' ? replacement : value) })).toEqual(
+      '{"self":"[ref=.]"}',
+    );
+  });
+
+  test('should use the property name of a primitive replaced with an object', () => {
+    const replacement: any = {};
+    replacement.self = replacement;
+
+    expect(
+      stringify({ child: 1 }, { stable, replacer: (key, value) => (key === 'child' ? replacement : value) }),
+    ).toEqual('{"child":{"self":"[ref=.child]"}}');
+  });
+
+  test('should resolve repeated replacement objects to their own sibling paths', () => {
+    const replacement: any = {};
+    replacement.self = replacement;
+
+    expect(
+      stringify(
+        { a: 1, b: 2 },
+        { stable, replacer: (_key, value) => (typeof value === 'number' ? replacement : value) },
+      ),
+    ).toEqual('{"a":{"self":"[ref=.a]"},"b":{"self":"[ref=.b]"}}');
+  });
+
+  test('should resolve replacement objects in an array to their own indices', () => {
+    const replacement: any[] = [];
+    replacement.push(replacement);
+
+    expect(
+      stringify([1, 2], { stable, replacer: (_key, value) => (typeof value === 'number' ? replacement : value) }),
+    ).toEqual('[["[ref=.0]"],["[ref=.1]"]]');
+  });
+
+  test('should report a quoted replacement path to a custom circular replacer', () => {
+    const replacement: any = {};
+    replacement.self = replacement;
+
+    expect(
+      stringify(
+        { 'x.y': 1 },
+        {
+          stable,
+          replacer: (key, value) => (key === 'x.y' ? replacement : value),
+          circularReplacer(key, value, referenceKey) {
+            expect(key).toEqual('self');
+            expect(value).toBe(replacement);
+            expect(this).toBe(replacement);
+            return referenceKey;
+          },
+        },
+      ),
+    ).toEqual('{"x.y":{"self":".\\"x.y\\""}}');
+  });
+
+  test('should handle a replacer returning an ancestor for a primitive or object', () => {
+    for (const value of [1, {}]) {
+      const original = { child: value };
+
+      expect(
+        stringify(original, { stable, replacer: (key, current) => (key === 'child' ? original : current) }),
+      ).toEqual('{"child":"[ref=.]"}');
+    }
+  });
+
+  test('should still recognize the original root through a replacement', () => {
+    const original = {};
+    const replacement = { original };
+
+    expect(stringify(original, { stable, replacer: (key, value) => (key === '' ? replacement : value) })).toEqual(
+      '{"original":"[ref=.]"}',
+    );
+  });
+
+  test('should preserve native output for non-circular replacements', () => {
+    const original = { a: 1, b: 2 };
+    const replacer = (_key: string, value: any) => (typeof value === 'number' ? { value: String(value) } : value);
+
+    expect(stringify(original, { stable, replacer })).toEqual(JSON.stringify(original, replacer));
+  });
+});
